@@ -13,6 +13,10 @@
  * Idempotency: if the named store already exists, its files are
  * detached + deleted, then the current markdowns are uploaded and
  * attached fresh.
+ *
+ * Knowledge checks: every section quiz block is cut out before upload
+ * (lib/knowledgeChecks), so the coach never receives a knowledge-check
+ * question or answer from this store.
  * ---------------------------------------------------------------
  */
 
@@ -20,6 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const OpenAI = require('openai');
 const { toFile } = require('openai/uploads');
+const { stripKnowledgeChecks } = require('../lib/knowledgeChecks');
 
 const STORE_NAME = 'courses-shared';
 const COURSES_DIR = path.join(__dirname, '..', 'knowledge-base', 'courses');
@@ -73,13 +78,13 @@ async function main() {
         // Use relative-from-courses/ as the visible filename so
         // section-1/1.1-trait-awareness.md keeps its identity in retrieval hits.
         const relative = path.relative(COURSES_DIR, full).replace(/\\/g, '/');
-        const content = fs.readFileSync(full, 'utf8');
+        const { text: content, blocks } = stripKnowledgeChecks(fs.readFileSync(full, 'utf8'));
         const file = await client.files.create({
             file: await toFile(Buffer.from(content, 'utf8'), relative, { type: 'text/markdown' }),
             purpose: 'assistants'
         });
         await client.vectorStores.files.create(store.id, { file_id: file.id });
-        console.log('  uploaded ' + relative + ' -> ' + file.id);
+        console.log('  uploaded ' + relative + ' -> ' + file.id + (blocks ? ' (' + blocks + ' knowledge-check blocks left out)' : ''));
     }
 
     const start = Date.now();

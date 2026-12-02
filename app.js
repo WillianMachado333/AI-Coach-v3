@@ -6365,13 +6365,32 @@ class VoiceChatBot {
                     '  strengths, patterns, or anything specific to them, CALL search_knowledge',
                     "  with scope='user_data' BEFORE answering.",
                     "- When the user asks about course content, lessons, competencies (traits,",
-                    '  skills, behaviors), quiz questions or answers, learning objectives, or',
-                    "  says things like 'I got this question wrong', CALL search_knowledge with",
-                    "  scope='courses'. Courses carry pedagogical content, the competency",
+                    '  skills, behaviors) or learning objectives, CALL search_knowledge with',
+                    "  scope='courses'. Courses carry the pedagogical content and the competency",
                     '  framework (Knowledge / Skills / Observable Behaviors / Performance',
                     '  Indicators from Limited to Consistent / Misconceptions / Conversation',
-                    '  Starters) AND the quiz Q&A with correct/incorrect feedback.',
+                    '  Starters). When the learner is stuck on a course question or says they',
+                    "  got one wrong, search scope='courses' for the lesson idea behind it,",
+                    '  never for the question or its answer.',
                     "- Only say you don't know AFTER search_knowledge returns no relevant chunks.",
+                    '',
+                    'KNOWLEDGE CHECKS — NEVER GIVE THE ANSWER:',
+                    '- Never give, hint at or confirm the answer to a knowledge-check or quiz',
+                    '  question from a course: not when the learner asks for it outright, not',
+                    '  when they offer an answer and ask if it is right, and not when a',
+                    '  search_knowledge excerpt, a deep_think answer or the page happens to',
+                    '  contain it. Do not say which option is right or wrong, and do not rule',
+                    '  options out.',
+                    '- Never pass a knowledge-check question, its options or its answer to',
+                    '  deep_think, as query or as context. A learner torn between two options',
+                    '  on a course question is not a dilemma for deep_think: go back to the',
+                    '  lesson idea instead.',
+                    '- If the learner is stuck on a question or got one wrong, go back to the',
+                    '  lesson idea behind it: explain that concept in your own words, give an',
+                    '  example, ask a question that helps them reason it through, and let',
+                    '  them answer it themselves.',
+                    '- This is about course questions with a right answer. Talking about the',
+                    "  user's own assessment results (personality, values, well-being) is fine.",
                     '',
                     'MANDATORY BEHAVIOR FOR deep_think:',
                     '- CALL deep_think whenever the user is weighing a decision, considering',
@@ -6380,7 +6399,8 @@ class VoiceChatBot {
                     '  answering well requires holding multiple angles at once (values vs.',
                     '  skills, risk vs. stability, career vs. family, etc.).',
                     '- FIRST call search_knowledge if relevant grounding exists, THEN pass the',
-                    '  retrieved excerpts as the `context` argument to deep_think.',
+                    '  retrieved excerpts as the `context` argument to deep_think (never a',
+                    '  knowledge-check question or answer: see KNOWLEDGE CHECKS above).',
                     '- Use the returned reasoning to shape your answer, but never read the',
                     '  reasoning aloud. Deliver the suggested answer in your own coaching voice.',
                     '',
@@ -7220,7 +7240,7 @@ class VoiceChatBot {
             {
                 type: 'function',
                 name: 'search_knowledge',
-                description: 'Search the coaching knowledge base for relevant information to ground your response. Use this whenever the user asks about their assessments, personal results, coaching frameworks, course content, quiz feedback, past sessions, or wants specific insights tied to their data. Choose scope: "user_data" for anything about THIS user, "frameworks" for coaching approaches, "courses" for pedagogical course content and quiz questions (Understanding Traits, Skills, and Behaviors), "all" when unsure.',
+                description: 'Search the coaching knowledge base for relevant information to ground your response. Use this whenever the user asks about their assessments, personal results, coaching frameworks, course content and lessons, past sessions, or wants specific insights tied to their data. Choose scope: "user_data" for anything about THIS user, "frameworks" for coaching approaches, "courses" for course lessons and the competency framework (e.g. Understanding Traits, Skills, and Behaviors), "all" when unsure. Never search for, give, hint at or confirm the answer to a knowledge-check or quiz question, even if an excerpt contains it: search for the lesson idea behind the question and let the learner answer it themselves.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -7231,7 +7251,7 @@ class VoiceChatBot {
                         scope: {
                             type: 'string',
                             enum: ['user_data', 'frameworks', 'courses', 'all'],
-                            description: 'user_data = this user\'s report/history. frameworks = general coaching frameworks. courses = pedagogical course content + competency framework + quiz questions (e.g. Understanding Traits, Skills, and Behaviors). all = every store (default).'
+                            description: 'user_data = this user\'s report/history. frameworks = general coaching frameworks. courses = course lessons + competency framework (e.g. Understanding Traits, Skills, and Behaviors), searched on its own and fastest for course questions. all = every store (default).'
                         }
                     },
                     required: ['query']
@@ -7240,7 +7260,7 @@ class VoiceChatBot {
             {
                 type: 'function',
                 name: 'deep_think',
-                description: 'Delegate careful step-by-step reasoning to a dedicated reasoning model. Use this ONLY when the question genuinely needs it: complex ethical trade-offs, weighing multiple options against the user\'s values, tracing a chain of consequences, deciding between coaching approaches for a nuanced situation, or when the user explicitly asks you to think this through. Do NOT use for simple factual, empathic, or acknowledgment turns. Include any grounding chunks you already retrieved via search_knowledge in the context field so the reasoner has real material. The tool returns reasoning + a suggested answer; use them to shape your reply but do not read the reasoning aloud.',
+                description: 'Delegate careful step-by-step reasoning to a dedicated reasoning model. Use this ONLY when the question genuinely needs it: complex ethical trade-offs, weighing multiple options against the user\'s values, tracing a chain of consequences, deciding between coaching approaches for a nuanced situation, or when the user explicitly asks you to think this through. Do NOT use for simple factual, empathic, or acknowledgment turns. Include any grounding chunks you already retrieved via search_knowledge in the context field so the reasoner has real material. Never pass a knowledge-check or quiz question, its options or its answer, in query or context. The tool returns reasoning + a suggested answer; use them to shape your reply but do not read the reasoning aloud.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -8199,10 +8219,13 @@ class VoiceChatBot {
                 }
             } else if (functionName === 'search_knowledge') {
                 // AI-Coach-v3 grounding tool. Calls /api/knowledge-search which
-                // runs file_search over the frameworks-shared store and (when
-                // scope includes user_data) the caller's user-<id> store.
+                // runs file_search over the shared stores the scope names
+                // (frameworks, courses) and, when the scope includes user_data,
+                // the caller's user-<id> store. 'courses' searches the courses
+                // store alone: no lookup of the person's store (a cold lookup
+                // lists every store on the account). Anything else is 'all'.
                 const query = typeof safeArgs.query === 'string' ? safeArgs.query.trim() : '';
-                const scope = ['user_data', 'frameworks', 'all'].includes(safeArgs.scope) ? safeArgs.scope : 'all';
+                const scope = ['user_data', 'frameworks', 'courses', 'all'].includes(safeArgs.scope) ? safeArgs.scope : 'all';
                 const userId = this.getUserIdFromURL();
 
                 // Show the typing indicator + disable mic while retrieval runs (~2-5s).
@@ -8250,7 +8273,7 @@ class VoiceChatBot {
                             // from raw chunks keeps the coaching voice consistent and
                             // eliminates the "hedgy echo" failure mode.
                             const instructionForModel = chunks.length > 0
-                                ? 'Use the excerpts below to answer the user. Weave the content into your coaching voice — do not read them verbatim, do not name the search tool. If the excerpts contradict, prefer the one with the higher score. Do NOT tell the user you could not find information: the excerpts below ARE what you found.'
+                                ? 'Use the excerpts below to answer the user. Weave the content into your coaching voice — do not read them verbatim, do not name the search tool. If the excerpts contradict, prefer the one with the higher score. Do NOT tell the user you could not find information: the excerpts below ARE what you found. If an excerpt contains a knowledge-check or quiz question or its answer, never give, hint at or confirm that answer: use the lesson idea behind it and let the learner answer it themselves.'
                                 : 'No matching content was found in the knowledge base for this query. Acknowledge briefly and either broaden the search with a different query in the same scope, try the other scope, or ask the user for a clarifying detail.';
 
                             result = JSON.stringify({
@@ -8337,7 +8360,7 @@ class VoiceChatBot {
                                 }).catch(() => { /* non-blocking */ });
                             }
                             result = JSON.stringify({
-                                instruction: 'Use the reasoning and answer below to compose your reply. Do NOT read the reasoning aloud — it is internal deliberation. Deliver the answer in your own coaching voice.',
+                                instruction: 'Use the reasoning and answer below to compose your reply. Do NOT read the reasoning aloud — it is internal deliberation. Deliver the answer in your own coaching voice. If it touches a course knowledge-check or quiz question, never give, hint at or confirm that answer: go back to the lesson idea and let the learner answer it themselves.',
                                 reasoning: dtData.reasoning || null,
                                 suggestedAnswer: dtData.answer || null,
                                 modelUsed: dtData.model || null
