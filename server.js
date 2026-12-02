@@ -14,6 +14,7 @@ const crypto = require('crypto');
 
 // AI-Coach-v3: OpenAI Vector Store helpers for knowledge-search
 const vectorStore = require('./lib/vectorStore');
+const { stripKnowledgeChecks } = require('./lib/knowledgeChecks');
 const activity = require('./lib/activity');
 // Coach Studio admin — /admin/* login + protected pages (Phase 0 foundation).
 const admin = require('./lib/admin');
@@ -1221,7 +1222,9 @@ async function handleRequest(req, res) {
 
     // Dev: rebuild the shared "courses-shared" vector store from the on-disk
     // knowledge-base/courses/ tree. Streams SSE progress. Prints the store id
-    // to set as COURSES_STORE_ID. Admin-only.
+    // to set as COURSES_STORE_ID. Admin-only. Every knowledge-check block is
+    // cut out before upload (lib/knowledgeChecks): the coach never receives
+    // a knowledge-check question or answer from this store.
     if (req.url.split('?')[0] === '/api/admin/dev/init-courses-store' && req.method === 'POST') {
         const sess = await admin.requireAdminSession(req);
         if (!sess) {
@@ -1299,7 +1302,8 @@ async function handleRequest(req, res) {
                 let i = 0;
                 const merged = Array.from(byRel.entries()).sort((a, b) => a[0].localeCompare(b[0]));
                 for (const [relative, meta] of merged) {
-                    const content = fs.readFileSync(meta.full, 'utf8');
+                    const { text: content, blocks } = stripKnowledgeChecks(fs.readFileSync(meta.full, 'utf8'));
+                    if (blocks) send({ type: 'log', text: relative + ': ' + blocks + ' knowledge-check blocks left out' });
                     const file = await client.files.create({
                         file: await toFile(Buffer.from(content, 'utf8'), relative, { type: 'text/markdown' }),
                         purpose: 'assistants'
@@ -1936,8 +1940,14 @@ async function handleRequest(req, res) {
     }
 
     // Handle knowledge-search (AI-Coach-v3 grounding pipeline)
-    // POST body: { query: string, scope?: 'frameworks'|'user_data'|'all', userId?: string }
+    // POST body: { query: string, scope?: 'frameworks'|'courses'|'user_data'|'all', userId?: string }
     // Returns:   { chunks: [...], answer: string, vectorStoreIds: [...] }
+    // 'frameworks' and 'courses' search only their shared store
+    // (FRAMEWORKS_STORE_ID, COURSES_STORE_ID): no prepared-member check and
+    // no lookup of the person's store, which on a cold cache lists every
+    // store. The signed identity is still resolved for every scope, these two
+    // included: a token that fails verification (expired, bad signature,
+    // wrong audience) is refused with a 401.
     if (req.url.startsWith('/api/knowledge-search')) {
         logAt('info', '[SERVER] /api/knowledge-search - Request received:', req.method);
 
