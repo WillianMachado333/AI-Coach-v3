@@ -190,6 +190,7 @@ class VoiceChatBot {
         this.setupIframeMessaging();
         this.setupReportContextMessaging();
         this.setupTuningMessaging();
+        this.setupCoursesMessaging();
         this.setupBridgeMessaging();
 
         // Companions cache (fast first paint for coach list)
@@ -968,6 +969,42 @@ class VoiceChatBot {
             // Everything else falls through to the strict bridge allowlist.
             return this._isTrustedBridgeOrigin(origin);
         } catch (_) { return false; }
+    }
+
+    // Courses talks to the coach tab it opened (4 Dec 2026). A course's coach
+    // button, when this tab is already the coach that course opened
+    // ("tt-ai-coach"), sends its question here instead of reloading the tab
+    // with it in the URL: the chat, its session and any call carry on, and
+    // the answer starts at once. Only from the Courses sites
+    // (coachUiRules.isCoursesOrigin); a message can only ask what the learner
+    // could type, in their own chat. The ack tells Courses not to fall back
+    // to the link. The context is kept for when the coach reads it.
+    setupCoursesMessaging() {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+        const rules = window.coachUiRules || {};
+        if (typeof rules.isCoursesOrigin !== 'function' || typeof rules.coursesAsk !== 'function') return;
+        window.addEventListener('message', (event) => {
+            try {
+                if (!event || !rules.isCoursesOrigin(event.origin, window.location.origin)) return;
+                const ask = rules.coursesAsk(event.data);
+                if (!ask) return;
+                try {
+                    if (event.source && typeof event.source.postMessage === 'function') {
+                        event.source.postMessage({ type: 'tt-coach:ack', id: ask.id }, event.origin);
+                    }
+                } catch (_) { }
+                this._coursesContext = ask.context;
+                // A question that starts the conversation replaces the opening
+                // line, as a URL question does; a URL question already handled
+                // is not sent again.
+                this._urlQuestionSent = true;
+                this.openingLineSent = true;
+                console.log('[Erica] Question from Courses:', ask.question);
+                this.sendTextMessage(ask.question);
+            } catch (e) {
+                console.warn('[Erica] Courses message failed:', e);
+            }
+        });
     }
 
     setupTuningMessaging() {
