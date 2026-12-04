@@ -2075,6 +2075,9 @@ class VoiceChatBot {
 
         if (toAdd.length === 0) return 0;
 
+        // TT-2243: the merge renders without following each message; the chat
+        // goes back to the latest message at the end if the user was there.
+        const wasNearBottom = typeof this.isChatNearBottom === 'function' ? this.isChatNearBottom() : true;
         this.isRestoringHistory = true;
         try {
             const tsUsage = new Map();
@@ -2102,6 +2105,7 @@ class VoiceChatBot {
         } finally {
             this.isRestoringHistory = false;
         }
+        if (wasNearBottom && typeof this.openChatAtLatest === 'function') this.openChatAtLatest();
 
         return toAdd.length;
     }
@@ -2306,6 +2310,9 @@ class VoiceChatBot {
         } finally {
             this.isRestoringHistory = false;
         }
+
+        // TT-2243: open at the latest message, not the oldest.
+        if (typeof this.openChatAtLatest === 'function') this.openChatAtLatest();
 
         // Log restoration complete (without full history dump to reduce console spam)
         // console.info('[Erica] History restoration complete:', this.messages.length, 'messages restored');

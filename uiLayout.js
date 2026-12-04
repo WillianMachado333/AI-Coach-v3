@@ -126,6 +126,37 @@
                 return distance <= NEAR_BOTTOM_THRESHOLD_PX;
             };
 
+            // TT-2243: the chat follows its latest message with instant jumps.
+            // #chatContainer has Tailwind's scroll-smooth, so a scrollTop write
+            // (and scrollTo with behavior 'auto') animated. While a restored
+            // history or a streaming reply grew the list, the animation lagged
+            // behind, isChatNearBottom() turned false and the follow stopped:
+            // the chat opened at its oldest messages, or stopped mid-way. One
+            // write with scroll-behavior auto set inline is instant in every
+            // browser (the 'instant' keyword is missing from older WebKit).
+            app.jumpChatToLatest = function () {
+                const prev = scrollContainer.style.scrollBehavior;
+                scrollContainer.style.scrollBehavior = 'auto';
+                scrollContainer.scrollTop = scrollContainer.scrollHeight;
+                scrollContainer.style.scrollBehavior = prev;
+            };
+
+            // Opening on a history (restored from this browser, or merged from
+            // the server): at the latest message, and kept there while the
+            // layout settles (avatars, fonts, the composer's height), unless
+            // the user scrolls, touches or presses a key in the chat first.
+            app.openChatAtLatest = function () {
+                app.jumpChatToLatest();
+                let touched = false;
+                const mark = () => { touched = true; };
+                const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+                events.forEach((e) => scrollContainer.addEventListener(e, mark, { passive: true }));
+                const again = () => { if (!touched) app.jumpChatToLatest(); };
+                requestAnimationFrame(again);
+                [150, 500, 1200].forEach((ms) => setTimeout(again, ms));
+                setTimeout(() => events.forEach((e) => scrollContainer.removeEventListener(e, mark)), 1300);
+            };
+
             // Scroll so a specific message element's TOP sits at the top of
             // the visible viewport (with a small offset). Used on assistant
             // final so the user starts reading from the beginning of the
@@ -759,9 +790,7 @@
                 app.chatLoader.classList.remove('hidden');
                 // Scroll to bottom
                 const container = document.getElementById('chatContainer');
-                if (container) {
-                    container.scrollTop = container.scrollHeight;
-                }
+                if (container) jumpToLatest(app, container);
             }
         };
 
@@ -1732,6 +1761,12 @@
         }
     }
 
+    // Instant whatever the container's CSS scroll-behavior (app.jumpChatToLatest, TT-2243).
+    function jumpToLatest(app, container) {
+        if (typeof app.jumpChatToLatest === 'function') app.jumpChatToLatest();
+        else container.scrollTop = container.scrollHeight;
+    }
+
     function insertMessageInOrder(app, newElement, message) {
         if (!app.chatMessages) return;
 
@@ -1776,9 +1811,12 @@
 
         // Follow the latest response only when the user was already following
         // it. This keeps streaming stable without interrupting history reading.
+        // A message the user sends always brings the chat to it (TT-2243), and
+        // a bulk restore does not follow per message: it jumps once at its end
+        // (openChatAtLatest, from app.js).
         const container = document.getElementById('chatContainer');
-        if (container && wasNearBottom) {
-            container.scrollTop = container.scrollHeight;
+        if (container && !app.isRestoringHistory && (wasNearBottom || message.role === 'user')) {
+            jumpToLatest(app, container);
         }
     }
 
@@ -2305,12 +2343,11 @@
             }
         }
 
-        if (scrollContainer && wasNearBottom && !message.final) {
-            requestAnimationFrame(() => {
-                if (typeof app.isChatNearBottom !== 'function' || app.isChatNearBottom()) {
-                    scrollContainer.scrollTo({ top: scrollContainer.scrollHeight, behavior: 'auto' });
-                }
-            });
+        // Streaming: the near-bottom test taken before this update is the
+        // user's intent. Testing again after the text grew failed whenever a
+        // chunk was taller than the threshold, and the follow stopped (TT-2243).
+        if (scrollContainer && wasNearBottom && !message.final && !app.isRestoringHistory) {
+            requestAnimationFrame(() => jumpToLatest(app, scrollContainer));
         }
 
         // Typing Indicator logic (append to contentWrapper if needed)
@@ -3271,7 +3308,7 @@
         el.classList.remove('hidden');
         if (el.parentNode !== list || list.lastChild !== el) list.appendChild(el);
         const container = document.getElementById('chatContainer');
-        if (container && wasNearBottom) container.scrollTop = container.scrollHeight;
+        if (container && wasNearBottom) jumpToLatest(app, container);
     }
 
     // Under a turn the coach could not answer: why, and Try again.
