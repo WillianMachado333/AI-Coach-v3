@@ -41,3 +41,22 @@ test('app.js listens for it at start-up, and acks before sending', () => {
     const body = src.slice(src.indexOf('setupCoursesMessaging() {'), src.indexOf('setupTuningMessaging() {'));
     assert.ok(body.indexOf("type: 'tt-coach:ack'") > 0 && body.indexOf("type: 'tt-coach:ack'") < body.indexOf('this.sendTextMessage(ask.question)'));
 });
+
+test('the context is set before the question is sent, and goes out before it on every path', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+    const body = src.slice(src.indexOf('setupCoursesMessaging() {'), src.indexOf('setupTuningMessaging() {'));
+    assert.ok(body.indexOf("this._setCoursesContext(ask.context, 'message')") > 0);
+    assert.ok(body.indexOf("this._setCoursesContext(ask.context, 'message')") < body.indexOf('this.sendTextMessage(ask.question)'));
+    assert.match(body, /const urlContext = this\.getUrlCoursesContext\(\);\s*if \(urlContext\) this\._setCoursesContext\(urlContext, 'link'\);/);
+    // Direct send: the context item, then the user item, on the same channel.
+    const send = src.slice(src.indexOf('    sendTextMessage(textPayload'), src.indexOf('    _showUserTextBubble('));
+    assert.ok(send.indexOf('this._injectCoursesContext();') > 0 && send.indexOf('this._injectCoursesContext();') < send.indexOf('this._sendUserItem(itemMessage)'));
+    // A new session: after its history, before queued or re-sent turns.
+    const flush = src.slice(src.indexOf('    _flushHostEvents() {'), src.indexOf('    _injectHistoryIntoSession(reason) {'));
+    assert.ok(flush.includes('if (this.pc && this._historyInjectedFor === this.pc) this._injectCoursesContext();'));
+    assert.ok(flush.indexOf('this._injectCoursesContext();') < flush.indexOf('const queue = this._hostEventQueue'));
+    // Never a bubble or history.
+    const inject = src.slice(src.indexOf('    _injectCoursesContext() {'), src.indexOf('    setupTuningMessaging() {'));
+    assert.doesNotMatch(inject, /upsertMessage|this\.messages|saveConversationHistory|type: 'response\.create'/);
+    assert.match(inject, /role: 'system'/);
+});

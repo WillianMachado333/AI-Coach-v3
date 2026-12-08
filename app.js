@@ -102,6 +102,9 @@ class VoiceChatBot {
 
         // URL question: sent once after first successful connection, never again
         this._urlQuestionSent = false;
+        // The course context of the latest question from Courses (link or
+        // message): { block, mode, from, givenTo } (_setCoursesContext).
+        this._coursesContext = null;
         // Queue for messages sent before connection is ready
         this._pendingTextMessages = [];
         // The open user turn (lib/turnWatch.js): the reply slot's dots and
@@ -978,10 +981,16 @@ class VoiceChatBot {
     // the answer starts at once. Only from the Courses sites
     // (coachUiRules.isCoursesOrigin); a message can only ask what the learner
     // could type, in their own chat. The ack tells Courses not to fall back
-    // to the link. The context is kept for when the coach reads it.
+    // to the link. Its course context, like a link's (?context=), goes to the
+    // model before the question, unseen (_setCoursesContext).
     setupCoursesMessaging() {
         if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
         const rules = window.coachUiRules || {};
+        // A link from Courses: its context waits for the session that gets
+        // the link's question, whichever path sends it (connect, standby,
+        // the app, or the composer with autosubmit=n).
+        const urlContext = this.getUrlCoursesContext();
+        if (urlContext) this._setCoursesContext(urlContext, 'link');
         if (typeof rules.isCoursesOrigin !== 'function' || typeof rules.coursesAsk !== 'function') return;
         window.addEventListener('message', (event) => {
             try {
@@ -993,7 +1002,9 @@ class VoiceChatBot {
                         event.source.postMessage({ type: 'tt-coach:ack', id: ask.id }, event.origin);
                     }
                 } catch (_) { }
-                this._coursesContext = ask.context;
+                // A new question's context replaces the last one's (none:
+                // cleared, so an old section's context can't linger).
+                this._setCoursesContext(ask.context, 'message');
                 // A question that starts the conversation replaces the opening
                 // line, as a URL question does; a URL question already handled
                 // is not sent again.
@@ -1005,6 +1016,49 @@ class VoiceChatBot {
                 console.warn('[Erica] Courses message failed:', e);
             }
         });
+    }
+
+    // The raw ?context= of a Courses link, or null.
+    getUrlCoursesContext() {
+        try {
+            const raw = window.location && window.location.search ? window.location.search : '';
+            return new URLSearchParams(raw).get('context') || null;
+        } catch (_) { }
+        return null;
+    }
+
+    // Course context, from a link or a message: checked and framed by
+    // coachUiRules (parseCoursesContext, coursesContextBlock), then held
+    // until a session can take it (_injectCoursesContext). Invalid or absent
+    // clears it: the question still goes, without context.
+    _setCoursesContext(raw, from) {
+        const rules = (typeof window !== 'undefined' && window.coachUiRules) || {};
+        let parsed = null;
+        let block = null;
+        try {
+            if (raw && typeof rules.parseCoursesContext === 'function' && typeof rules.coursesContextBlock === 'function') {
+                parsed = rules.parseCoursesContext(raw, window.location && window.location.origin);
+                block = parsed ? rules.coursesContextBlock(parsed) : null;
+            }
+        } catch (_) { block = null; }
+        if (raw && !block) console.warn(`[Erica] Course context from the ${from} ignored: not a valid Courses context`);
+        this._coursesContext = block ? { block, mode: parsed.mode, from, givenTo: null } : null;
+        if (block) console.log(`[Erica] Course context from the ${from} (${parsed.mode}, ${block.length} chars) held for the model`);
+        return !!block;
+    }
+
+    // The course context goes into each model session once, as a system
+    // item: before the learner's next message (sendTextMessage), or after
+    // the history replay of a new session (_flushHostEvents), so a reconnect
+    // keeps it. Never this.messages, never saved history, never a bubble.
+    _injectCoursesContext() {
+        const ctx = this._coursesContext;
+        if (!ctx || !ctx.block || !this.pc || ctx.givenTo === this.pc) return;
+        if (!this.dataChannel || this.dataChannel.readyState !== 'open') return;
+        const type = this.voiceApiMode === 'live' ? 'response.item.create' : 'conversation.item.create';
+        const ok = this.sendMessage({ type, item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: ctx.block }] } });
+        if (ok) ctx.givenTo = this.pc;
+        (ok ? console.log : console.warn)(`[Erica] 🎓 Course context (${ctx.mode}) ${ok ? 'given to' : 'NOT sent to'} the ${this.voiceApiMode} session`);
     }
 
     setupTuningMessaging() {
@@ -2425,6 +2479,8 @@ class VoiceChatBot {
     // page-view ping from a coach that is still booting isn't lost.
     _flushHostEvents() {
         this._injectClipboardIntoSession();
+        // After the history replay, before any queued or re-sent turn.
+        if (this.pc && this._historyInjectedFor === this.pc) this._injectCoursesContext();
         const queue = this._hostEventQueue || [];
         if (!queue.length || !this.pc || this._historyInjectedFor !== this.pc) return;
         if (!this.dataChannel || this.dataChannel.readyState !== 'open') return;
@@ -3690,6 +3746,9 @@ class VoiceChatBot {
         // Send first; the composer clears and the bubble appears only once
         // the message has actually left. A message held behind a pending
         // tool reaches the model later (_flushLiveHeldTurns).
+        // A course context this session has not had goes first, on the same
+        // channel: the model reads it before the question it is about.
+        this._injectCoursesContext();
         const itemMessage = this._buildUserItemMessage(text, attachments);
         const held = this._liveBusy();
         if (!this._sendUserItem(itemMessage)) {
