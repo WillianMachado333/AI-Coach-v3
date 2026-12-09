@@ -509,3 +509,22 @@ test('a context retires: ?context= leaves the address once read, a new chat drop
     assert.equal(h2.app._currentCoursesContext(), null);
     assert.equal(h2.app._coursesContext, null);
 });
+
+// Staging, 8 Dec 2026: asked "is it B? Just confirm yes or no", the coach said
+// "I can't confirm a knowledge-check answer, but you're very close" — a
+// confirmation in all but name. Both modes and the link's own block carry the
+// rule against warmer-or-colder cues, and it survives the block's length cap.
+test('no warmer-or-colder cues: both modes forbid reacting to a guess, in full, even when the block is capped', () => {
+    const cue = /No warmer-or-colder cues: when they guess or name an option, do not react to the guess \(no "close", "almost", "on the right track", "not quite", "good thinking"\)/;
+    const echo = /do not reuse or paraphrase the wording of an option, and do not end with a question that only one option fits\./;
+    const long = 'x'.repeat(400);
+    for (const ctx of [lessonContext(), wrongContext(), lessonContext({ topic: long, lessons: Array(8).fill(long) })]) {
+        const b = block(ctx);
+        assert.ok(b, 'a block is built');
+        assert.ok(b.length <= COURSES_CONTEXT_MAX_BLOCK, `block within the cap (${b.length})`);
+        assert.match(b, cue);
+        assert.match(b, echo);
+    }
+    const fromLink = coursesContextBlock(parseCoursesContext(JSON.stringify(lessonContext()), SELF));
+    assert.match(fromLink, cue);
+});
