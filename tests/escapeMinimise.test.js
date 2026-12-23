@@ -150,8 +150,8 @@ test('the cache-busting versions moved with the files that changed', () => {
     // uiLayout.js moved again for TT-2243 (the chat opens at its latest message).
     assert.match(html, /<script src="uiLayout\.js\?v=20261204a"><\/script>/);
     // coachUiRules.js and app.js moved for the course context (8 Dec 2026), again after its review.
-    assert.match(html, /<script src="lib\/coachUiRules\.js\?v=20261208c"><\/script>/);
-    assert.match(html, /<script src="app\.js\?v=20261208c"><\/script>/);
+    assert.match(html, /<script src="lib\/coachUiRules\.js\?v=20261223s"><\/script>/);
+    assert.match(html, /<script src="app\.js\?v=20261223s"><\/script>/);
     assert.match(html, /<link rel="stylesheet" href="styles\.css\?v=20261119a">/);
 });
 
