@@ -3400,6 +3400,16 @@ class VoiceChatBot {
         this.toggleAgentDetailsPanel(false);
     }
 
+    // What the person said or typed last (the turn the model is answering).
+    _lastUserText() {
+        const list = Array.isArray(this.messages) ? this.messages : [];
+        for (let i = list.length - 1; i >= 0; i--) {
+            const m = list[i];
+            if (m && m.role === 'user' && typeof m.text === 'string' && m.text.trim()) return m.text;
+        }
+        return '';
+    }
+
     setCoachDisplayName(newName, via = 'menu') {
         if (!this.currentVoiceProfile) return;
 
@@ -7371,7 +7381,7 @@ class VoiceChatBot {
             {
                 type: 'function',
                 name: 'change_coach_name',
-                description: 'Change the coach\'s display name when the user requests it. Use this when the user asks to call you by a different name or nickname (e.g., "Can I call you Sarah?", "I\'d like to call you Alex").',
+                description: 'Change the coach\'s display name when the user requests it. Use this when the user asks to call you by a different name or nickname (e.g., "Can I call you Sarah?", "I\'d like to call you Alex"). Never use it when the person tells you their own name ("My name is Sam", "I\'m Sam", "call me Sam"): that is their name, not yours. Greet them by it instead.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -7980,6 +7990,11 @@ class VoiceChatBot {
         console.log('[Erica][Live] session.update (delegation.responses) sent:', sentOk, 'instructions length:', fullInstructions.length);
         if (sentOk) this._injectHistoryIntoSession('live session configured');
         if (sentOk) this._flushHostEvents();
+        // A reply asked for while this session was not configured yet (REG-16).
+        if (sentOk && this._liveReplyAfterConfig === this.pc) {
+            this._liveReplyAfterConfig = null;
+            this._requestResponse('asked before the session was configured');
+        }
     }
 
     /**
@@ -8260,10 +8275,25 @@ class VoiceChatBot {
                 }
             } else if (functionName === 'change_coach_name') {
                 const newName = typeof safeArgs.new_name === 'string' ? safeArgs.new_name.trim() : '';
+                const rules = window.coachUiRules;
+                // The person's own name is never the coach's (Diksha, 21 Dec 2026:
+                // "My name is robin" renamed Erica to "Robin", in the header and
+                // in the Selected Persona event). The model is told why, so it
+                // keeps its name and calls the person by theirs.
+                const ownName = !!newName && !!rules && typeof rules.selfIntroducedName === 'function'
+                    && rules.selfIntroducedName(this._lastUserText(), newName);
 
                 if (!newName) {
                     console.warn('[Erica] ⚠️ change_coach_name called but no name provided');
                     result = JSON.stringify({ error: 'New name is required' });
+                } else if (ownName) {
+                    console.warn('[Erica] 🏷️ Rename refused: "' + newName + '" is the name the person gave for themselves');
+                    this._logSessionEvent('coach_rename_refused', { name: newName, why: 'own_name' });
+                    result = JSON.stringify({
+                        success: false,
+                        refused: true,
+                        message: 'Not renamed: ' + newName + ' is the name the person told you for themselves, not a new name for you. Keep your own name, and call them ' + newName + '.'
+                    });
                 } else {
                     console.log('[Erica] 🏷️ Coach name change requested:', newName);
 
@@ -8728,7 +8758,25 @@ class VoiceChatBot {
             return true;
         }
         if (this._liveContinueTimer) return true;
+        if (this._liveAwaitingConfig()) {
+            // Bound to this connection: session.started clears the turn gate
+            // (_resetLiveTurnGate), and a stale one never matches a new pc.
+            this._liveReplyAfterConfig = this.pc;
+            console.log(`[Erica][Live] ⏸ holding response.create (${reason}) until this session is configured (REG-16)`);
+            return true;
+        }
         return this.sendMessage({ type: 'response.create' });
+    }
+
+    // REG-16, the reply side (production 23 Dec 2026: 26 of 690 first answers
+    // thin; staging: a new connection answered 17 s after the previous one,
+    // reading 1,276 input tokens, so before its session.update). The guard on
+    // user messages (_sessionReadyForTurns) did not cover the three paths that
+    // send response.create by themselves. This connection's channel is open
+    // but its session is not configured yet: a reply asked for now waits for
+    // the configuration (configureLiveSession flushes it).
+    _liveAwaitingConfig() {
+        return this.voiceApiMode === 'live' && this._channelOpen() && !!this.pc && this._liveConfiguredFor !== this.pc;
     }
 
     _afterLiveFunctionOutput(callId) {
@@ -8755,10 +8803,17 @@ class VoiceChatBot {
             console.log(`[Erica][Live] ⏳ output sent for ${callId}; ${held} held turn(s) go out after this reply`);
         }
         // Wait a bit to ensure the function output is processed before
-        // asking the model to continue.
+        // asking the model to continue. The continuation belongs to this
+        // connection: if another one opened meanwhile, the call it continues
+        // is not there, and asking that session to reply now is REG-16.
         clearTimeout(this._liveContinueTimer);
+        const continuesOn = this.pc;
         this._liveContinueTimer = setTimeout(() => {
             this._liveContinueTimer = null;
+            if (this.pc !== continuesOn) {
+                console.warn('[Erica][Live] continuation dropped: the connection it belonged to is gone (REG-16)');
+                return;
+            }
             if (this.isConnected) this.sendMessage({ type: 'response.create' });
         }, 200);
     }
@@ -8821,6 +8876,13 @@ class VoiceChatBot {
     }
 
     _flushLiveHeldTurns(reason) {
+        if (this._liveAwaitingConfig()) {
+            // Never into an unconfigured session (REG-16). Turns held behind a
+            // call belong to the previous session: session.started drops them
+            // (_resetLiveTurnGate) and the turn watch sends unanswered ones again.
+            console.log(`[Erica][Live] ⏸ held turns not flushed: this session is not configured yet (${reason})`);
+            return;
+        }
         clearTimeout(this._livePendingWatchdog);
         this._livePendingWatchdog = null;
         const held = this._liveHeldItems || [];
@@ -10313,9 +10375,35 @@ class VoiceChatBot {
         if (before && talked) (this._earlierCoachNames || (this._earlierCoachNames = new Set())).add(before);
     }
 
+    // The coaches who answered earlier in this conversation: the ones switched
+    // away from on this page, and any coach a reply in the conversation
+    // introduced itself as ("Hi, I'm Evan"). After a reload the page remembers
+    // no switch, and the model carried on as the coach in the restored history
+    // (Diksha, 21 Dec 2026: Erica selected, the reply said "I'm Evan").
+    _earlierCoaches(now) {
+        const found = new Set(this._earlierCoachNames || []);
+        const rules = typeof window !== 'undefined' ? window.coachUiRules : null;
+        if (rules && typeof rules.selfIntroducedName === 'function') {
+            const names = new Set();
+            (Array.isArray(this.voiceProfilesArray) ? this.voiceProfilesArray : []).forEach((p) => {
+                const n = p && (p.character || (p.configuration && p.configuration.character));
+                if (n) names.add(String(n));
+            });
+            (Array.isArray(this._voiceCards) ? this._voiceCards : []).forEach((c) => { if (c && c.name) names.add(String(c.name)); });
+            const lowNow = String(now || '').toLowerCase();
+            const replies = (Array.isArray(this.messages) ? this.messages : [])
+                .filter((m) => m && m.role && m.role !== 'user' && m.role !== 'system' && typeof m.text === 'string');
+            for (const n of names) {
+                if (n.toLowerCase() === lowNow) continue;
+                if (replies.some((m) => rules.selfIntroducedName(m.text, n))) found.add(n);
+            }
+        }
+        return [...found].filter((n) => n && String(n).toLowerCase() !== String(now || '').toLowerCase());
+    }
+
     _coachSwitchLine() {
         const now = (this.getEffectiveVoiceProfile() || {}).character;
-        const before = [...(this._earlierCoachNames || [])].filter((n) => n && n !== now);
+        const before = this._earlierCoaches(now);
         if (!now || !before.length) return '';
         const who = before.join(' and ');
         return `The person switched coaches during this conversation: earlier replies were from ${who}. You are ${now} now — introduce yourself as ${now} and never call yourself ${who}.`;
@@ -12659,6 +12747,31 @@ class VoiceChatBot {
         // visible failure, not a silent one.
         const voiceFiller = !!meta.voiceLayer && !this._inCall();
         if (String(text || '').trim()) this._turns().output({ key: meta.turnKey || id || null, startedAt: meta.replyStartedAt ?? null, final: !!isFinal && !voiceFiller });
+        if (isFinal) this._trackLiveReplyReceived(id, text);
+    }
+
+    // TT-2247 (Diksha): "Received from AI Coach text" and "Received from AI
+    // Coach Voice" were sent only by the Realtime path (response.done), and V3
+    // runs GPT-Live, so neither ever fired. In Live every reply that shows ends
+    // here as a final bot message: one event per message, with the Realtime
+    // path's names and properties. In a call it is the voice reply, otherwise
+    // the text one. A QC rewrite of the same message does not count twice.
+    _trackLiveReplyReceived(id, text) {
+        if (this.voiceApiMode !== 'live' || this.isRestoringHistory) return;
+        const reply = String(text || '').trim();
+        if (!reply) return;
+        const key = id || reply;
+        if (!this._repliesTracked) this._repliesTracked = new Set();
+        if (this._repliesTracked.has(key)) return;
+        this._repliesTracked.add(key);
+        if (this._repliesTracked.size > 500) this._repliesTracked.delete(this._repliesTracked.values().next().value);
+        if (!this.analyticsSession) this.analyticsSession = { textQuestionCount: 0, responseCount: 0 };
+        this.analyticsSession.responseCount = (this.analyticsSession.responseCount || 0) + 1;
+        this.trackCoachEvent(this._inCall() ? 'Received from AI Coach Voice' : 'Received from AI Coach text', {
+            Response: reply,
+            ResponseLength: reply.length,
+            ResponseCount: this.analyticsSession.responseCount
+        });
     }
 
     addMessage(sender, text) {
