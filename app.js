@@ -3245,6 +3245,16 @@ class VoiceChatBot {
         this.toggleAgentDetailsPanel(false);
     }
 
+    // What the person said or typed last (the turn the model is answering).
+    _lastUserText() {
+        const list = Array.isArray(this.messages) ? this.messages : [];
+        for (let i = list.length - 1; i >= 0; i--) {
+            const m = list[i];
+            if (m && m.role === 'user' && typeof m.text === 'string' && m.text.trim()) return m.text;
+        }
+        return '';
+    }
+
     setCoachDisplayName(newName, via = 'menu') {
         if (!this.currentVoiceProfile) return;
 
@@ -7179,7 +7189,7 @@ class VoiceChatBot {
             {
                 type: 'function',
                 name: 'change_coach_name',
-                description: 'Change the coach\'s display name when the user requests it. Use this when the user asks to call you by a different name or nickname (e.g., "Can I call you Sarah?", "I\'d like to call you Alex").',
+                description: 'Change the coach\'s display name when the user requests it. Use this when the user asks to call you by a different name or nickname (e.g., "Can I call you Sarah?", "I\'d like to call you Alex"). Never use it when the person tells you their own name ("My name is Sam", "I\'m Sam", "call me Sam"): that is their name, not yours. Greet them by it instead.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -8068,10 +8078,25 @@ class VoiceChatBot {
                 }
             } else if (functionName === 'change_coach_name') {
                 const newName = typeof safeArgs.new_name === 'string' ? safeArgs.new_name.trim() : '';
+                const rules = window.coachUiRules;
+                // The person's own name is never the coach's (Diksha, 21 Dec 2026:
+                // "My name is robin" renamed Erica to "Robin", in the header and
+                // in the Selected Persona event). The model is told why, so it
+                // keeps its name and calls the person by theirs.
+                const ownName = !!newName && !!rules && typeof rules.selfIntroducedName === 'function'
+                    && rules.selfIntroducedName(this._lastUserText(), newName);
 
                 if (!newName) {
                     console.warn('[Erica] ⚠️ change_coach_name called but no name provided');
                     result = JSON.stringify({ error: 'New name is required' });
+                } else if (ownName) {
+                    console.warn('[Erica] 🏷️ Rename refused: "' + newName + '" is the name the person gave for themselves');
+                    this._logSessionEvent('coach_rename_refused', { name: newName, why: 'own_name' });
+                    result = JSON.stringify({
+                        success: false,
+                        refused: true,
+                        message: 'Not renamed: ' + newName + ' is the name the person told you for themselves, not a new name for you. Keep your own name, and call them ' + newName + '.'
+                    });
                 } else {
                     console.log('[Erica] 🏷️ Coach name change requested:', newName);
 

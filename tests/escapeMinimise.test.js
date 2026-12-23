@@ -148,7 +148,7 @@ test('the attach button is hidden by one CSS rule; its markup, input and code st
 test('the cache-busting versions moved with the files that changed', () => {
     const html = read('index.html');
     assert.match(html, /<script src="uiLayout\.js\?v=20261119a"><\/script>/);
-    assert.match(html, /<script src="lib\/coachUiRules\.js\?v=20261119a"><\/script>/);
+    assert.match(html, /<script src="lib\/coachUiRules\.js\?v=20261223a"><\/script>/);
     assert.match(html, /<link rel="stylesheet" href="styles\.css\?v=20261119a">/);
 });
 
