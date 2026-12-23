@@ -242,5 +242,5 @@ test('ericaSendText once the coach is ready: sent straight away', async () => {
 
 test('index.html loads the new app.js', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-    assert.match(html, /<script src="app\.js\?v=20261125a"><\/script>/);
+    assert.match(html, /<script src="app\.js\?v=20261223r"><\/script>/);
 });
