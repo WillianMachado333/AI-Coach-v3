@@ -244,6 +244,7 @@ test('a card picked mid-conversation: both layers are told who spoke before, so 
     const { app } = fakeApp();
     app._noteCoachSwitch = method('_noteCoachSwitch()').bind(app);
     app._coachSwitchLine = method('_coachSwitchLine()').bind(app);
+    app._earlierCoaches = method('_earlierCoaches(now)').bind(app);
     app.messages = [{ role: 'user', text: 'hi' }];
     app._noteCoachSwitch(); // only the person has spoken: nothing signed by Erica yet
     assert.equal(app._coachSwitchLine(), '');
