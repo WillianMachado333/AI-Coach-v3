@@ -10338,9 +10338,35 @@ class VoiceChatBot {
         if (before && talked) (this._earlierCoachNames || (this._earlierCoachNames = new Set())).add(before);
     }
 
+    // The coaches who answered earlier in this conversation: the ones switched
+    // away from on this page, and any coach a reply in the conversation
+    // introduced itself as ("Hi, I'm Evan"). After a reload the page remembers
+    // no switch, and the model carried on as the coach in the restored history
+    // (Diksha, 21 Dec 2026: Erica selected, the reply said "I'm Evan").
+    _earlierCoaches(now) {
+        const found = new Set(this._earlierCoachNames || []);
+        const rules = typeof window !== 'undefined' ? window.coachUiRules : null;
+        if (rules && typeof rules.selfIntroducedName === 'function') {
+            const names = new Set();
+            (Array.isArray(this.voiceProfilesArray) ? this.voiceProfilesArray : []).forEach((p) => {
+                const n = p && (p.character || (p.configuration && p.configuration.character));
+                if (n) names.add(String(n));
+            });
+            (Array.isArray(this._voiceCards) ? this._voiceCards : []).forEach((c) => { if (c && c.name) names.add(String(c.name)); });
+            const lowNow = String(now || '').toLowerCase();
+            const replies = (Array.isArray(this.messages) ? this.messages : [])
+                .filter((m) => m && m.role && m.role !== 'user' && m.role !== 'system' && typeof m.text === 'string');
+            for (const n of names) {
+                if (n.toLowerCase() === lowNow) continue;
+                if (replies.some((m) => rules.selfIntroducedName(m.text, n))) found.add(n);
+            }
+        }
+        return [...found].filter((n) => n && String(n).toLowerCase() !== String(now || '').toLowerCase());
+    }
+
     _coachSwitchLine() {
         const now = (this.getEffectiveVoiceProfile() || {}).character;
-        const before = [...(this._earlierCoachNames || [])].filter((n) => n && n !== now);
+        const before = this._earlierCoaches(now);
         if (!now || !before.length) return '';
         const who = before.join(' and ');
         return `The person switched coaches during this conversation: earlier replies were from ${who}. You are ${now} now — introduce yourself as ${now} and never call yourself ${who}.`;
