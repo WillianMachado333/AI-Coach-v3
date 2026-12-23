@@ -12479,6 +12479,31 @@ class VoiceChatBot {
         // visible failure, not a silent one.
         const voiceFiller = !!meta.voiceLayer && !this._inCall();
         if (String(text || '').trim()) this._turns().output({ key: meta.turnKey || id || null, startedAt: meta.replyStartedAt ?? null, final: !!isFinal && !voiceFiller });
+        if (isFinal) this._trackLiveReplyReceived(id, text);
+    }
+
+    // TT-2247 (Diksha): "Received from AI Coach text" and "Received from AI
+    // Coach Voice" were sent only by the Realtime path (response.done), and V3
+    // runs GPT-Live, so neither ever fired. In Live every reply that shows ends
+    // here as a final bot message: one event per message, with the Realtime
+    // path's names and properties. In a call it is the voice reply, otherwise
+    // the text one. A QC rewrite of the same message does not count twice.
+    _trackLiveReplyReceived(id, text) {
+        if (this.voiceApiMode !== 'live' || this.isRestoringHistory) return;
+        const reply = String(text || '').trim();
+        if (!reply) return;
+        const key = id || reply;
+        if (!this._repliesTracked) this._repliesTracked = new Set();
+        if (this._repliesTracked.has(key)) return;
+        this._repliesTracked.add(key);
+        if (this._repliesTracked.size > 500) this._repliesTracked.delete(this._repliesTracked.values().next().value);
+        if (!this.analyticsSession) this.analyticsSession = { textQuestionCount: 0, responseCount: 0 };
+        this.analyticsSession.responseCount = (this.analyticsSession.responseCount || 0) + 1;
+        this.trackCoachEvent(this._inCall() ? 'Received from AI Coach Voice' : 'Received from AI Coach text', {
+            Response: reply,
+            ResponseLength: reply.length,
+            ResponseCount: this.analyticsSession.responseCount
+        });
     }
 
     addMessage(sender, text) {
