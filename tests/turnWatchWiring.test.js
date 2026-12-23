@@ -64,7 +64,7 @@ test('a queued send shows its bubble at the tap and the send reuses its id; queu
     assert.match(queuedPath, /this\._pendingTextMessages\.push\(pending\);\s*this\._showUserTextBubble\(pending\.id, displayText, attachments, queuedAt\);/);
     assert.match(send, /const userMessageId = queued \? queued\.id : this\._newUserTextId\(userTimestamp\);/);
     assert.match(send, /if \(queued\) \{ this\._pendingTextMessages\.push\(queued\); return; \}/, 'a queued send that cannot go out goes back in the queue, not to a refusal');
-    assert.match(method('_sendPendingTextMessage'), /this\.sendTextMessage\(pending\.text, pending\.attachments, \{ queued: pending\.id \? pending : null \}\)/);
+    assert.match(method('_sendPendingTextMessage'), /this\.sendTextMessage\(pending\.text, pending\.attachments, \{ queued: pending\.id \? pending : null, coursesContext: pending\.coursesContext \}\)/);
     assert.match(method('_historyWindow'), /const open = includeOpen \? \[\] : \[\.\.\.this\._turns\(\)\.openIds\(\), \.\.\.queued\];/);
 });
 

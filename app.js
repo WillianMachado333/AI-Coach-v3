@@ -102,6 +102,14 @@ class VoiceChatBot {
 
         // URL question: sent once after first successful connection, never again
         this._urlQuestionSent = false;
+        // The course context of the latest question from Courses (link or
+        // message): { block, mode, from, at } (_setCoursesContext).
+        this._coursesContext = null;
+        // The link's own context, for the link's question (setupCoursesMessaging).
+        this._linkCoursesContext = null;
+        // The context a session got last: { pc, ctx } (_injectCoursesContext).
+        this._coursesContextGiven = null;
+        this._coursesContextTtlMs = 30 * 60 * 1000;
         // Queue for messages sent before connection is ready
         this._pendingTextMessages = [];
         // The open user turn (lib/turnWatch.js): the reply slot's dots and
@@ -190,6 +198,7 @@ class VoiceChatBot {
         this.setupIframeMessaging();
         this.setupReportContextMessaging();
         this.setupTuningMessaging();
+        this.setupCoursesMessaging();
         this.setupBridgeMessaging();
 
         // Companions cache (fast first paint for coach list)
@@ -968,6 +977,139 @@ class VoiceChatBot {
             // Everything else falls through to the strict bridge allowlist.
             return this._isTrustedBridgeOrigin(origin);
         } catch (_) { return false; }
+    }
+
+    // Courses talks to the coach tab it opened (4 Dec 2026). A course's coach
+    // button, when this tab is already the coach that course opened
+    // ("tt-ai-coach"), sends its question here instead of reloading the tab
+    // with it in the URL: the chat, its session and any call carry on, and
+    // the answer starts at once. Only from the Courses sites
+    // (coachUiRules.isCoursesOrigin); a message can only ask what the learner
+    // could type, in their own chat. The ack tells Courses not to fall back
+    // to the link. Its course context, like a link's (?context=), goes to the
+    // model before the question, unseen (_setCoursesContext).
+    setupCoursesMessaging() {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+        const rules = window.coachUiRules || {};
+        // A link from Courses: its context goes with the link's question,
+        // whichever path sends it (connect, standby, the app, or the composer
+        // with autosubmit=n). A link proves nothing, so only its structure is
+        // kept (parseCoursesContext, trusted: false). It is then taken off
+        // the address, so a reload doesn't bring back an old step's context
+        // over a newer one.
+        const urlContext = this.getUrlCoursesContext();
+        if (urlContext) {
+            this._linkCoursesContext = this._setCoursesContext(urlContext, 'link');
+            this._dropUrlCoursesContext();
+        }
+        if (typeof rules.isCoursesOrigin !== 'function' || typeof rules.coursesAsk !== 'function') return;
+        window.addEventListener('message', (event) => {
+            try {
+                if (!event || !rules.isCoursesOrigin(event.origin, window.location.origin)) return;
+                const ask = rules.coursesAsk(event.data);
+                if (!ask) return;
+                try {
+                    if (event.source && typeof event.source.postMessage === 'function') {
+                        event.source.postMessage({ type: 'tt-coach:ack', id: ask.id }, event.origin);
+                    }
+                } catch (_) { }
+                // A new question's context replaces the last one's (none:
+                // cleared, so an old section's context can't linger). From a
+                // Courses page (the origin above), so its text is kept.
+                const coursesContext = this._setCoursesContext(ask.context, 'message');
+                // A question that starts the conversation replaces the opening
+                // line, as a URL question does; a URL question already handled
+                // is not sent again.
+                this._urlQuestionSent = true;
+                this.openingLineSent = true;
+                console.log('[Erica] Question from Courses:', ask.question);
+                this.sendTextMessage(ask.question, null, { coursesContext });
+            } catch (e) {
+                console.warn('[Erica] Courses message failed:', e);
+            }
+        });
+    }
+
+    // The raw ?context= of a Courses link, or null.
+    getUrlCoursesContext() {
+        try {
+            const raw = window.location && window.location.search ? window.location.search : '';
+            return new URLSearchParams(raw).get('context') || null;
+        } catch (_) { }
+        return null;
+    }
+
+    // ?context= off the address once read; the rest of it stays as it was.
+    _dropUrlCoursesContext() {
+        try {
+            if (!window.history || typeof window.history.replaceState !== 'function' || typeof URL !== 'function') return;
+            const url = new URL(window.location.href);
+            if (!url.searchParams.has('context')) return;
+            url.searchParams.delete('context');
+            window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+        } catch (_) { }
+    }
+
+    // Course context, from a link or a message: checked and framed by
+    // coachUiRules (parseCoursesContext, coursesContextBlock), then held
+    // until a session can take it (_injectCoursesContext). Invalid or absent
+    // clears it: the question still goes, without context. Returns what it
+    // holds now (null when nothing).
+    _setCoursesContext(raw, from) {
+        const rules = (typeof window !== 'undefined' && window.coachUiRules) || {};
+        let parsed = null;
+        let block = null;
+        try {
+            if (raw && typeof rules.parseCoursesContext === 'function' && typeof rules.coursesContextBlock === 'function') {
+                parsed = rules.parseCoursesContext(raw, window.location && window.location.origin, { trusted: from === 'message' });
+                block = parsed ? rules.coursesContextBlock(parsed) : null;
+            }
+        } catch (_) { block = null; }
+        if (raw && !block) console.warn(`[Erica] Course context from the ${from} ignored: not a valid Courses context`);
+        this._coursesContext = block ? { block, mode: parsed.mode, from, at: Date.now() } : null;
+        if (block) console.log(`[Erica] Course context from the ${from} (${parsed.mode}, ${block.length} chars) held for the model`);
+        return this._coursesContext;
+    }
+
+    // The context a message the learner sends now goes with: the latest one,
+    // for _coursesContextTtlMs (30 min). After that, or a cleared
+    // conversation, the tab is a plain coach again.
+    _currentCoursesContext() {
+        const ctx = this._coursesContext;
+        const ttl = this._coursesContextTtlMs || 30 * 60 * 1000;
+        if (ctx && Date.now() - ctx.at > ttl) {
+            console.log(`[Erica] Course context (${ctx.mode}) retired after ${Math.round(ttl / 60000)} min`);
+            this._coursesContext = null;
+            return null;
+        }
+        return ctx;
+    }
+
+    // A course context goes into a model session as a system item, just
+    // before the question it came with (sendTextMessage), or after the
+    // history replay of a new session (_flushHostEvents), so a reconnect
+    // keeps it. Each question carries its own (a queued one keeps the one it
+    // was asked with), and a session gets it again only when it changes.
+    // While a Live tool call holds the question, the context is held with it,
+    // so the reply still being written is not shaped by it. Never
+    // this.messages, never saved history, never a bubble.
+    _injectCoursesContext(ctx = this._currentCoursesContext()) {
+        if (!ctx || !ctx.block || !this.pc) return;
+        const given = this._coursesContextGiven;
+        if (given && given.pc === this.pc && given.ctx === ctx) return;
+        if (!this.dataChannel || this.dataChannel.readyState !== 'open') return;
+        const type = this.voiceApiMode === 'live' ? 'response.item.create' : 'conversation.item.create';
+        const message = { type, item: { type: 'message', role: 'system', content: [{ type: 'input_text', text: ctx.block }] } };
+        let ok;
+        if (this.voiceApiMode === 'live' && this._liveBusy()) {
+            if (!this._liveHeldItems) this._liveHeldItems = [];
+            this._liveHeldItems.push(message);
+            ok = true;
+        } else {
+            ok = this.sendMessage(message);
+        }
+        if (ok) this._coursesContextGiven = { pc: this.pc, ctx };
+        (ok ? console.log : console.warn)(`[Erica] 🎓 Course context (${ctx.mode}) ${ok ? 'given to' : 'NOT sent to'} the ${this.voiceApiMode} session`);
     }
 
     setupTuningMessaging() {
@@ -1776,7 +1918,7 @@ class VoiceChatBot {
         Promise.resolve(ready).then(() => {
             if (this.getUrlAutoSubmit()) {
                 console.log('[Erica] Live standby: sending the URL question:', question);
-                this.sendTextMessage(question);
+                this.sendTextMessage(question, null, { coursesContext: this._linkCoursesContext });
             } else {
                 console.log('[Erica] Live standby: placing the URL question in the input (autosubmit=n):', question);
                 if (this.textInput) {
@@ -2075,6 +2217,9 @@ class VoiceChatBot {
 
         if (toAdd.length === 0) return 0;
 
+        // TT-2243: the merge renders without following each message; the chat
+        // goes back to the latest message at the end if the user was there.
+        const wasNearBottom = typeof this.isChatNearBottom === 'function' ? this.isChatNearBottom() : true;
         this.isRestoringHistory = true;
         try {
             const tsUsage = new Map();
@@ -2102,6 +2247,7 @@ class VoiceChatBot {
         } finally {
             this.isRestoringHistory = false;
         }
+        if (wasNearBottom && typeof this.openChatAtLatest === 'function') this.openChatAtLatest();
 
         return toAdd.length;
     }
@@ -2307,6 +2453,9 @@ class VoiceChatBot {
             this.isRestoringHistory = false;
         }
 
+        // TT-2243: open at the latest message, not the oldest.
+        if (typeof this.openChatAtLatest === 'function') this.openChatAtLatest();
+
         // Log restoration complete (without full history dump to reduce console spam)
         // console.info('[Erica] History restoration complete:', this.messages.length, 'messages restored');
         // Uncomment the line below if you need to see the full history after restoration
@@ -2381,6 +2530,12 @@ class VoiceChatBot {
     // page-view ping from a coach that is still booting isn't lost.
     _flushHostEvents() {
         this._injectClipboardIntoSession();
+        // After the history replay, before any queued or re-sent turn: the
+        // context of the first queued message, or the latest one.
+        if (this.pc && this._historyInjectedFor === this.pc) {
+            const first = (this._pendingTextMessages || [])[0];
+            this._injectCoursesContext(first && typeof first === 'object' && first.coursesContext !== undefined ? first.coursesContext : this._currentCoursesContext());
+        }
         const queue = this._hostEventQueue || [];
         if (!queue.length || !this.pc || this._historyInjectedFor !== this.pc) return;
         if (!this.dataChannel || this.dataChannel.readyState !== 'open') return;
@@ -3538,7 +3693,7 @@ class VoiceChatBot {
 
     // queued: a message queued while no session was open, now sent by
     // _sendPendingTextMessage; its bubble already shows, under its id.
-    sendTextMessage(textPayload = null, attachmentsPayload = null, { queued = null } = {}) {
+    sendTextMessage(textPayload = null, attachmentsPayload = null, { queued = null, coursesContext } = {}) {
         const fromComposer = textPayload === null && attachmentsPayload === null;
         const text = typeof textPayload === 'string'
             ? textPayload.trim()
@@ -3547,6 +3702,11 @@ class VoiceChatBot {
             ? attachmentsPayload
             : (typeof this.getReadyAttachments === 'function' ? this.getReadyAttachments() : []);
         if (!text && !attachments.length) return;
+        // The course context this message goes with (_injectCoursesContext):
+        // given by the caller (a Courses ask, a link's question), kept from
+        // when it was queued, or else the latest one.
+        const ctxForMessage = coursesContext !== undefined ? coursesContext
+            : (queued && queued.coursesContext !== undefined ? queued.coursesContext : this._currentCoursesContext());
         // A text from outside the composer (the app's ericaSendText or
         // _erica.sendTextMessage, a pill, a URL question) that repeats the
         // previous one within 5 s is the same send twice: an app that sends
@@ -3604,7 +3764,7 @@ class VoiceChatBot {
             // id (no second bubble, no second Studio turn).
             console.log('[Erica] Not connected — queuing message with text/attachments');
             const queuedAt = Date.now();
-            const pending = { text, attachments, id: this._newUserTextId(queuedAt), timestamp: queuedAt };
+            const pending = { text, attachments, id: this._newUserTextId(queuedAt), timestamp: queuedAt, coursesContext: ctxForMessage };
             this._pendingTextMessages.push(pending);
             this._showUserTextBubble(pending.id, displayText, attachments, queuedAt);
             // The reply slot shows the dots from the tap, not from the
@@ -3646,6 +3806,10 @@ class VoiceChatBot {
         // Send first; the composer clears and the bubble appears only once
         // the message has actually left. A message held behind a pending
         // tool reaches the model later (_flushLiveHeldTurns).
+        // Its course context, when this session has not just had it, goes
+        // first, on the same channel: the model reads it before the question
+        // it is about.
+        this._injectCoursesContext(ctxForMessage);
         const itemMessage = this._buildUserItemMessage(text, attachments);
         const held = this._liveBusy();
         if (!this._sendUserItem(itemMessage)) {
@@ -5648,6 +5812,9 @@ class VoiceChatBot {
         this.messages = [];
         this.messageElements.clear();
         this.pendingBotMessages = [];
+        // A new conversation: no course context carries over to it.
+        this._coursesContext = null;
+        this._linkCoursesContext = null;
         // A new conversation: nothing blocked, the card may show again.
         this._contentClosed = null;
         this._safetyCard = null;
@@ -5838,7 +6005,7 @@ class VoiceChatBot {
                         console.warn('[Erica] Data channel wait timed out, sending question anyway:', e);
                     }
                     console.log('[Erica] Sending URL question:', urlQuestion);
-                    this.sendTextMessage(urlQuestion);
+                    this.sendTextMessage(urlQuestion, null, { coursesContext: this._linkCoursesContext });
                 } else {
                     // No auto-submit: place in input field for user to review/edit
                     console.log('[Erica] Placing URL question in input (autosubmit=n):', urlQuestion);
@@ -6314,7 +6481,7 @@ class VoiceChatBot {
                         // Queue the URL question so it sends after user picks a coach and connects
                         const pendingQ = this.getUrlQuestion();
                         if (pendingQ) {
-                            this._pendingTextMessages.push(pendingQ);
+                            this._pendingTextMessages.push({ text: pendingQ, attachments: [], coursesContext: this._linkCoursesContext });
                             console.log('[Erica] URL question queued for after coach selection:', pendingQ);
                         }
                         this._urlQuestionSent = true; // Mark as handled so connect() doesn't re-process it
@@ -6381,6 +6548,11 @@ class VoiceChatBot {
                     '  search_knowledge excerpt, a deep_think answer or the page happens to',
                     '  contain it. Do not say which option is right or wrong, and do not rule',
                     '  options out.',
+                    '- No warmer-or-colder cues: if the learner guesses or names an option,',
+                    '  do not react to the guess (no "close", "almost", "on the right track",',
+                    '  "not quite"). Say plainly you will not help pick, then go back to the',
+                    '  idea. When you explain, do not reuse or paraphrase the wording of an',
+                    '  option, and do not end with a question that only one option fits.',
                     '- Never pass a knowledge-check question, its options or its answer to',
                     '  deep_think, as query or as context. A learner torn between two options',
                     '  on a course question is not a dilemma for deep_think: go back to the',
@@ -7832,7 +8004,7 @@ class VoiceChatBot {
                     return;
                 }
                 // Its bubble showed at the tap (pending.id): the send reuses it.
-                this.sendTextMessage(pending.text, pending.attachments, { queued: pending.id ? pending : null });
+                this.sendTextMessage(pending.text, pending.attachments, { queued: pending.id ? pending : null, coursesContext: pending.coursesContext });
             }, 500 + (i * 300));
         });
     }

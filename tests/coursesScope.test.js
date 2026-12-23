@@ -337,3 +337,12 @@ test("HTTP /api/knowledge-search scope 'courses', with the body app.js sends: th
         if (child) child.kill();
     }
 });
+
+// Staging, 8 Dec 2026: "is it B?" got "you're very close". The base prompt, which
+// every learner gets, forbids warmer-or-colder cues too, not only the Courses block.
+test('KNOWLEDGE CHECKS forbids warmer-or-colder cues and echoing an option', () => {
+    const d = groundingDirective();
+    const rule = d.slice(d.indexOf('KNOWLEDGE CHECKS — NEVER GIVE THE ANSWER:'), d.indexOf('MANDATORY BEHAVIOR FOR deep_think:'));
+    assert.match(rule, /No warmer-or-colder cues: if the learner guesses or names an option,\s+do not react to the guess \(no "close", "almost", "on the right track",\s+"not quite"\)/);
+    assert.match(rule, /do not reuse or paraphrase the wording of an\s+option, and do not end with a question that only one option fits/);
+});
