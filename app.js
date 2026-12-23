@@ -7990,6 +7990,11 @@ class VoiceChatBot {
         console.log('[Erica][Live] session.update (delegation.responses) sent:', sentOk, 'instructions length:', fullInstructions.length);
         if (sentOk) this._injectHistoryIntoSession('live session configured');
         if (sentOk) this._flushHostEvents();
+        // A reply asked for while this session was not configured yet (REG-16).
+        if (sentOk && this._liveReplyAfterConfig === this.pc) {
+            this._liveReplyAfterConfig = null;
+            this._requestResponse('asked before the session was configured');
+        }
     }
 
     /**
@@ -8753,7 +8758,25 @@ class VoiceChatBot {
             return true;
         }
         if (this._liveContinueTimer) return true;
+        if (this._liveAwaitingConfig()) {
+            // Bound to this connection: session.started clears the turn gate
+            // (_resetLiveTurnGate), and a stale one never matches a new pc.
+            this._liveReplyAfterConfig = this.pc;
+            console.log(`[Erica][Live] ⏸ holding response.create (${reason}) until this session is configured (REG-16)`);
+            return true;
+        }
         return this.sendMessage({ type: 'response.create' });
+    }
+
+    // REG-16, the reply side (production 23 Dec 2026: 26 of 690 first answers
+    // thin; staging: a new connection answered 17 s after the previous one,
+    // reading 1,276 input tokens, so before its session.update). The guard on
+    // user messages (_sessionReadyForTurns) did not cover the three paths that
+    // send response.create by themselves. This connection's channel is open
+    // but its session is not configured yet: a reply asked for now waits for
+    // the configuration (configureLiveSession flushes it).
+    _liveAwaitingConfig() {
+        return this.voiceApiMode === 'live' && this._channelOpen() && !!this.pc && this._liveConfiguredFor !== this.pc;
     }
 
     _afterLiveFunctionOutput(callId) {
@@ -8780,10 +8803,17 @@ class VoiceChatBot {
             console.log(`[Erica][Live] ⏳ output sent for ${callId}; ${held} held turn(s) go out after this reply`);
         }
         // Wait a bit to ensure the function output is processed before
-        // asking the model to continue.
+        // asking the model to continue. The continuation belongs to this
+        // connection: if another one opened meanwhile, the call it continues
+        // is not there, and asking that session to reply now is REG-16.
         clearTimeout(this._liveContinueTimer);
+        const continuesOn = this.pc;
         this._liveContinueTimer = setTimeout(() => {
             this._liveContinueTimer = null;
+            if (this.pc !== continuesOn) {
+                console.warn('[Erica][Live] continuation dropped: the connection it belonged to is gone (REG-16)');
+                return;
+            }
             if (this.isConnected) this.sendMessage({ type: 'response.create' });
         }, 200);
     }
@@ -8846,6 +8876,13 @@ class VoiceChatBot {
     }
 
     _flushLiveHeldTurns(reason) {
+        if (this._liveAwaitingConfig()) {
+            // Never into an unconfigured session (REG-16). Turns held behind a
+            // call belong to the previous session: session.started drops them
+            // (_resetLiveTurnGate) and the turn watch sends unanswered ones again.
+            console.log(`[Erica][Live] ⏸ held turns not flushed: this session is not configured yet (${reason})`);
+            return;
+        }
         clearTimeout(this._livePendingWatchdog);
         this._livePendingWatchdog = null;
         const held = this._liveHeldItems || [];
